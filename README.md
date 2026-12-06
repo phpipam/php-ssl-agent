@@ -54,6 +54,15 @@ SPL
 standard
 ```
 
+## optional: post-quantum key exchange check (version 0.8+)
+
+After a successful scan the agent probes the TLS key exchange with `openssl s_client` and adds `kex_group` (e.g. `X25519MLKEM768`) and `kex_pq` (1 = hybrid ML-KEM, 0 = classical) to the result. This needs:
+
+- the `openssl` binary version **3.5 or newer** in the PATH of the PHP user (`openssl version`)
+- PHP function `proc_open` and `shell_exec` not disabled
+
+Without them both fields are `null` and the scan works as before.
+
 ## nginx configuration
 
 Sample nginx config:

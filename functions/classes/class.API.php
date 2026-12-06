@@ -373,6 +373,10 @@ class API  {
 			$certificate = $this->process_fetch_result ($errno, $errstr, $execution_time, $p, $client);
 			// if not false quit, we found something
 			if ($certificate!==false) {
+				// post-quantum key exchange of the port that answered
+				$kex = $this->probe_pq_kex ($p);
+				$certificate['kex_group'] = $kex === false ? null : $kex['group'];
+				$certificate['kex_pq']    = $kex === false ? null : (int) $kex['pq'];
 				$this->certificate = $certificate;
 				break;
 			}
@@ -436,6 +440,92 @@ class API  {
 								 : null
 			];
 		}
+	}
+
+	/**
+	 * Whether the openssl binary is 3.5 or newer (ML-KEM support).
+	 * @method pq_probe_supported
+	 * @return bool
+	 */
+	private function pq_probe_supported () {
+		static $ok = null;
+		if ($ok === null) {
+			$out = @shell_exec ('openssl version 2>/dev/null');
+			$ok = is_string($out) && preg_match('/OpenSSL\s+(\d+)\.(\d+)/', $out, $m) && ((int)$m[1] > 3 || ((int)$m[1] === 3 && (int)$m[2] >= 5));
+		}
+		return $ok;
+	}
+
+	/**
+	 * Probes TLS key exchange for post-quantum support (hybrid ML-KEM).
+	 *
+	 * Offers only X25519MLKEM768 in a TLS 1.3 handshake. If the server refuses,
+	 * a second handshake with default groups reports the classical group in use.
+	 * Needs the openssl binary 3.5+; returns false when it is missing or the handshake fails.
+	 *
+	 * @method probe_pq_kex
+	 * @param  int|string $port
+	 * @return array|false  ['pq' => bool, 'group' => string, 'tls' => string, 'cipher' => string]
+	 */
+	private function probe_pq_kex ($port) {
+		$port = (int) $port;
+		// hostname / ip and port were validated on request, be strict anyway
+		if (!preg_match('/^[A-Za-z0-9.\-:]+$/', $this->hostname) || $port < 1 || $port > 65535) {
+			return false;
+		}
+		if (!function_exists('proc_open') || !$this->pq_probe_supported()) {
+			return false;
+		}
+		$target   = (strpos($this->hostname, ':') !== false ? "[".$this->hostname."]" : $this->hostname).":".$port;
+		$attempts = [['-tls1_3', '-groups', 'X25519MLKEM768'], []];
+
+		foreach ($attempts as $extra) {
+			$cmd  = array_merge (['openssl', 's_client', '-connect', $target, '-servername', $this->hostname], $extra);
+			$proc = @proc_open ($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+			if (!is_resource($proc)) {
+				return false;
+			}
+			fclose ($pipes[0]);
+			stream_set_blocking ($pipes[1], false);
+			$out = "";
+			$end = microtime(true) + $this->timeout + 5;
+			while (microtime(true) < $end) {
+				$chunk = fread ($pipes[1], 8192);
+				if ($chunk !== false && $chunk !== "") { $out .= $chunk; continue; }
+				if (feof($pipes[1])) break;
+				usleep (50000);
+			}
+			$status = proc_get_status ($proc);
+			if ($status['running']) proc_terminate ($proc, 9);
+			fclose ($pipes[1]); fclose ($pipes[2]);
+			proc_close ($proc);
+
+			if (!preg_match('/Protocol\s*:\s*(\S+)/', $out, $tls)) {
+				continue;
+			}
+			preg_match ('/Negotiated TLS1\.3 group:\s*(\S+)/', $out, $grp);
+			if (!$grp) {
+				preg_match ('/(?:Peer|Server) Temp Key:\s*([^\n]+)/', $out, $grp);
+				// "ECDH, prime256v1, 256 bits" -> "ECDH prime256v1"; "X25519, 253 bits" -> "X25519"
+				if ($grp) {
+					$parts = array_map ('trim', explode(',', $grp[1]));
+					$grp[1] = implode (' ', array_filter($parts, function ($x) { return !preg_match('/\bbits$/', $x); }));
+				}
+			}
+			preg_match ('/Cipher is\s*(\S+)/', $out, $cip);
+			$group = trim ($grp[1] ?? '');
+			// failed handshake: s_client still prints the protocol but group <NULL> and cipher (NONE)
+			if ($group === '' || $group === '<NULL>' || ($cip[1] ?? '(NONE)') === '(NONE)') {
+				continue;
+			}
+			return [
+				'pq'     => stripos($group, 'MLKEM') !== false || stripos($group, 'KYBER') !== false,
+				'group'  => $group,
+				'tls'    => $tls[1],
+				'cipher' => $cip[1] ?? '',
+			];
+		}
+		return false;
 	}
 
 	/**
