@@ -11,12 +11,16 @@ Example call from main instance to agent:
       "created" : "2024-04-05 07:24:28",
       "expires" : "2024-05-27 06:35:49",
       "ip" : "142.251.208.142",
+      "kex_group" : "X25519MLKEM768",
+      "kex_pq" : 1,
       "port" : "443",
       "serial" : "0x9BD38B8CA681AB151096F2CF1FC71615",
-      "success" : true
+      "success" : true,
+      "tls_proto" : "TLSv1.3"
    },
    "success" : true,
-   "time" : "0.046 s"
+   "time" : "0.046 s",
+   "version" : "0.9"
 }
 
 
@@ -30,7 +34,44 @@ Example call from main instance to agent:
       "success" : false
    },
    "success" : false,
-   "time" : "0.083 s"
+   "time" : "0.083 s",
+   "version" : "0.9"
+}
+```
+
+Result fields:
+
+| field | description |
+|-------|-------------|
+| `serial`, `certificate`, `chain`, `expires`, `created`, `ip`, `port` | fetched certificate and connection data |
+| `tls_proto` | negotiated TLS version, e.g. `TLSv1.3` |
+| `kex_group` | negotiated key exchange group, e.g. `X25519MLKEM768` (post-quantum hybrid), `X25519`, `ECDH prime256v1`. `null` if it could not be probed (version 0.8+) |
+| `kex_pq` | `1` = post-quantum (ML-KEM) key exchange, `0` = classical, `null` = unknown (version 0.8+) |
+| `kex_error` | only present when `kex_group` is `null`: reason, e.g. `openssl 3.2 is older than 3.5 (needs ML-KEM support)` (version 0.9+) |
+| `version` (top level) | agent version |
+
+Example when the key exchange could not be probed (agent host has no OpenSSL 3.5+):
+```
+[root@php-ssl /usr/local/www] curl http://php-ssl-agent.mydomain.com/google.com/443/
+{
+   "code" : 200,
+   "result" : {
+      "certificate" : "-----BEGIN CERTIFICATE-----\n REDACTED \n-----END CERTIFICATE-----",
+      "chain" : "-----BEGIN CERTIFICATE-----\n REDACTED \n-----END CERTIFICATE-----",
+      "created" : "2026-12-06 14:32:00",
+      "expires" : "2027-02-02 00:47:08",
+      "ip" : "142.251.208.142",
+      "kex_error" : "openssl 3.2 is older than 3.5 (needs ML-KEM support)",
+      "kex_group" : null,
+      "kex_pq" : null,
+      "port" : "443",
+      "serial" : "0x9BD38B8CA681AB151096F2CF1FC71615",
+      "success" : true,
+      "tls_proto" : "TLSv1.3"
+   },
+   "success" : true,
+   "time" : "0.12 s",
+   "version" : "0.9"
 }
 ```
 
@@ -54,14 +95,14 @@ SPL
 standard
 ```
 
-## optional: post-quantum key exchange check (version 0.8+)
+## optional: post-quantum key exchange check (version 0.8+, `kex_error` 0.9+)
 
 After a successful scan the agent probes the TLS key exchange with `openssl s_client` and adds `kex_group` (e.g. `X25519MLKEM768`) and `kex_pq` (1 = hybrid ML-KEM, 0 = classical) to the result. This needs:
 
 - the `openssl` binary version **3.5 or newer** in the PATH of the PHP user (`openssl version`)
 - PHP function `proc_open` and `shell_exec` not disabled
 
-Without them both fields are `null` and the scan works as before.
+Without them both fields are `null` and the scan works as before; the response then also contains `kex_error` with the reason (for example `openssl 3.2 is older than 3.5`). Check with `curl http://<agent>/<host>/443/`.
 
 ## nginx configuration
 

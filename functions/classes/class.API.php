@@ -68,6 +68,12 @@ class API  {
 	protected $allow_private_ips = false;
 
 	/**
+	 * Reason why the key exchange probe returned nothing
+	 * @var string
+	 */
+	protected $kex_error = "";
+
+	/**
 	 * Scan result
 	 * @var array
 	 */
@@ -377,6 +383,10 @@ class API  {
 				$kex = $this->probe_pq_kex ($p);
 				$certificate['kex_group'] = $kex === false ? null : $kex['group'];
 				$certificate['kex_pq']    = $kex === false ? null : (int) $kex['pq'];
+				if ($kex === false) {
+					// why the probe is not available (visible in the agent response)
+					$certificate['kex_error'] = $this->kex_error;
+				}
 				$this->certificate = $certificate;
 				break;
 			}
@@ -450,8 +460,19 @@ class API  {
 	private function pq_probe_supported () {
 		static $ok = null;
 		if ($ok === null) {
-			$out = @shell_exec ('openssl version 2>/dev/null');
-			$ok = is_string($out) && preg_match('/OpenSSL\s+(\d+)\.(\d+)/', $out, $m) && ((int)$m[1] > 3 || ((int)$m[1] === 3 && (int)$m[2] >= 5));
+			$out = function_exists('shell_exec') ? @shell_exec ('openssl version 2>&1') : null;
+			if (!is_string($out) || trim($out) === "") {
+				$this->kex_error = "openssl binary not found or shell_exec disabled";
+				$ok = false;
+			}
+			elseif (!preg_match('/OpenSSL\s+(\d+)\.(\d+)/', $out, $m)) {
+				$this->kex_error = "unsupported openssl: ".substr(trim($out), 0, 60);
+				$ok = false;
+			}
+			else {
+				$ok = (int)$m[1] > 3 || ((int)$m[1] === 3 && (int)$m[2] >= 5);
+				if (!$ok) $this->kex_error = "openssl ".$m[1].".".$m[2]." is older than 3.5 (needs ML-KEM support)";
+			}
 		}
 		return $ok;
 	}
@@ -473,9 +494,14 @@ class API  {
 		if (!preg_match('/^[A-Za-z0-9.\-:]+$/', $this->hostname) || $port < 1 || $port > 65535) {
 			return false;
 		}
-		if (!function_exists('proc_open') || !$this->pq_probe_supported()) {
+		if (!function_exists('proc_open')) {
+			$this->kex_error = "proc_open disabled";
 			return false;
 		}
+		if (!$this->pq_probe_supported()) {
+			return false;
+		}
+		$this->kex_error = "handshake failed";
 		$target   = (strpos($this->hostname, ':') !== false ? "[".$this->hostname."]" : $this->hostname).":".$port;
 		$attempts = [['-tls1_3', '-groups', 'X25519MLKEM768'], []];
 

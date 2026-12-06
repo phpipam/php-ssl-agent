@@ -62,6 +62,10 @@ try {
 	if (isset($API)) {
 		$err_result['ip'] = $API->resolve_ip ($API->hostname);
 	}
+	// report version also on errors
+	if (isset($version) && isset($API_result)) {
+		$API_result->add_version ($version);
+	}
 	// output result
 	echo $API_result->show ($err_result);
 }
